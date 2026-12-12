@@ -267,9 +267,9 @@ fun ApkTesterStudioApp(
     var permAudit by remember { mutableStateOf(auditTargetPackagePermissions(context, "com.example.aihublauncher")) }
 
     LaunchedEffect(Unit) {
-        installedApps = loadInstalledAppSummaries(context)
         deviceMetrics = collectDeviceMetrics(context)
         permAudit = auditTargetPackagePermissions(context, targetPackage)
+        installedApps = loadInstalledAppSummaries(context)
     }
 
     val apkPickerLauncher = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
@@ -302,18 +302,24 @@ fun ApkTesterStudioApp(
     }
 
     fun copyText(txt: String) {
-        val cb = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-        cb.setPrimaryClip(ClipData.newPlainText("APK Test Studio", txt))
-        Toast.makeText(context, "Panoya kopyalandı", Toast.LENGTH_SHORT).show()
+        try {
+            val cb = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+            cb.setPrimaryClip(ClipData.newPlainText("APK Test Studio", txt))
+            Toast.makeText(context, "Panoya kopyalandı", Toast.LENGTH_SHORT).show()
+        } catch (_: Exception) {
+        }
     }
 
     fun shareText(title: String, txt: String) {
-        val send = Intent(Intent.ACTION_SEND).apply {
-            type = "text/plain"
-            putExtra(Intent.EXTRA_SUBJECT, title)
-            putExtra(Intent.EXTRA_TEXT, txt)
+        try {
+            val send = Intent(Intent.ACTION_SEND).apply {
+                type = "text/plain"
+                putExtra(Intent.EXTRA_SUBJECT, title)
+                putExtra(Intent.EXTRA_TEXT, txt)
+            }
+            context.startActivity(Intent.createChooser(send, title))
+        } catch (_: Exception) {
         }
-        context.startActivity(Intent.createChooser(send, title))
     }
 
     fun openSystemSetting(action: String, label: String) {
@@ -857,15 +863,21 @@ fun ApkTesterStudioApp(
                                         Text("v${app.versionName} • targetSdk ${app.targetSdk} • ${formatBytes(app.apkSizeBytes)} • ${app.permissions.size} izin", color = textSecondary, fontSize = 10.sp)
                                     }
                                     IconButton(onClick = {
-                                        context.packageManager.getLaunchIntentForPackage(app.packageName)?.let { context.startActivity(it) }
+                                        try {
+                                            context.packageManager.getLaunchIntentForPackage(app.packageName)?.let { context.startActivity(it) }
+                                        } catch (_: Exception) {
+                                        }
                                     }) {
                                         Icon(Icons.Default.PlayArrow, "Başlat", tint = Color(0xFF16A34A))
                                     }
                                     IconButton(onClick = {
-                                        val detailsIntent = Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS).apply {
-                                            data = Uri.parse("package:${app.packageName}")
+                                        try {
+                                            val detailsIntent = Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS).apply {
+                                                data = Uri.parse("package:${app.packageName}")
+                                            }
+                                            context.startActivity(detailsIntent)
+                                        } catch (_: Exception) {
                                         }
-                                        context.startActivity(detailsIntent)
                                     }) {
                                         Icon(Icons.Default.Settings, "Ayarlar", tint = Color(0xFF0A84FF))
                                     }
@@ -1026,19 +1038,24 @@ fun ApkTesterStudioApp(
 }
 
 fun auditTargetPackagePermissions(context: Context, packageName: String): PermissionAuditResult {
-    if (packageName.isBlank()) {
+    val cleanPkg = packageName.trim()
+    if (cleanPkg.isBlank()) {
         return PermissionAuditResult("-", installed = false, requestedCount = 0, grantedCount = 0, missingPermissions = emptyList())
     }
     return try {
         val pm = context.packageManager
-        val pi = getPackageInfoCompat(pm, packageName, PackageManager.GET_PERMISSIONS)
+        val pi = getPackageInfoCompat(pm, cleanPkg, PackageManager.GET_PERMISSIONS)
         val requested = pi.requestedPermissions?.toList() ?: emptyList()
         val granted = requested.filter { perm ->
-            pm.checkPermission(perm, packageName) == PackageManager.PERMISSION_GRANTED
+            try {
+                pm.checkPermission(perm, cleanPkg) == PackageManager.PERMISSION_GRANTED
+            } catch (_: Exception) {
+                false
+            }
         }
         val missing = requested.filterNot { granted.contains(it) }
         PermissionAuditResult(
-            packageName = packageName,
+            packageName = cleanPkg,
             installed = true,
             requestedCount = requested.size,
             grantedCount = granted.size,
@@ -1046,7 +1063,7 @@ fun auditTargetPackagePermissions(context: Context, packageName: String): Permis
         )
     } catch (_: Exception) {
         PermissionAuditResult(
-            packageName = packageName,
+            packageName = cleanPkg,
             installed = false,
             requestedCount = 0,
             grantedCount = 0,
@@ -1066,9 +1083,12 @@ fun loadReportHistory(prefs: SharedPreferences): List<String> {
 }
 
 fun saveReportHistory(prefs: SharedPreferences, items: List<String>) {
-    val arr = JSONArray()
-    items.forEach { arr.put(it) }
-    prefs.edit().putString("apk_history_json", arr.toString()).apply()
+    try {
+        val arr = JSONArray()
+        items.forEach { arr.put(it) }
+        prefs.edit().putString("apk_history_json", arr.toString()).apply()
+    } catch (_: Exception) {
+    }
 }
 
 fun digestHex(bytes: ByteArray, algorithm: String): String {
@@ -1085,45 +1105,87 @@ fun formatBytes(bytes: Long): String {
 fun collectDeviceMetrics(context: Context): DeviceMetrics {
     val cfg = context.resources.configuration
     val dm = context.resources.displayMetrics
-    val wm = context.getSystemService(Context.WINDOW_SERVICE) as WindowManager
-    @Suppress("DEPRECATION")
-    val refreshHz = wm.defaultDisplay?.refreshRate?.toInt() ?: 60
-
-    val bm = context.getSystemService(Context.BATTERY_SERVICE) as BatteryManager
-    val batt = bm.getIntProperty(BatteryManager.BATTERY_PROPERTY_CAPACITY).coerceIn(0, 100)
-    val battIntent = context.registerReceiver(null, IntentFilter(Intent.ACTION_BATTERY_CHANGED))
-    val status = battIntent?.getIntExtra(BatteryManager.EXTRA_STATUS, -1) ?: -1
-    val charging = status == BatteryManager.BATTERY_STATUS_CHARGING || status == BatteryManager.BATTERY_STATUS_FULL
-
-    val pm = context.getSystemService(Context.POWER_SERVICE) as PowerManager
-    val powerSave = pm.isPowerSaveMode
-
-    val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
-    val activeNet = cm.activeNetwork
-    val caps = activeNet?.let { cm.getNetworkCapabilities(it) }
-    val netType = when {
-        caps == null -> "Bağlantı Yok"
-        caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) -> "Wi-Fi"
-        caps.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR) -> "Mobil Veri"
-        caps.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET) -> "Ethernet"
-        else -> "Diğer"
+    val refreshHz = try {
+        val wm = context.getSystemService(Context.WINDOW_SERVICE) as? WindowManager
+        @Suppress("DEPRECATION")
+        wm?.defaultDisplay?.refreshRate?.toInt() ?: 60
+    } catch (_: Exception) {
+        60
     }
-    val validatedInternet = caps?.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) == true
 
-    val lm = context.getSystemService(Context.LOCATION_SERVICE) as LocationManager
-    val locOn = try {
-        lm.isProviderEnabled(LocationManager.GPS_PROVIDER) || lm.isProviderEnabled(LocationManager.NETWORK_PROVIDER)
+    val batt = try {
+        val bm = context.getSystemService(Context.BATTERY_SERVICE) as? BatteryManager
+        bm?.getIntProperty(BatteryManager.BATTERY_PROPERTY_CAPACITY)?.coerceIn(0, 100) ?: 0
+    } catch (_: Exception) {
+        0
+    }
+
+    val charging = try {
+        val battIntent = context.registerReceiver(null, IntentFilter(Intent.ACTION_BATTERY_CHANGED))
+        val status = battIntent?.getIntExtra(BatteryManager.EXTRA_STATUS, -1) ?: -1
+        status == BatteryManager.BATTERY_STATUS_CHARGING || status == BatteryManager.BATTERY_STATUS_FULL
     } catch (_: Exception) {
         false
     }
 
-    val am = context.getSystemService(Context.ACTIVITY_SERVICE) as ActivityManager
-    val mi = ActivityManager.MemoryInfo()
-    am.getMemoryInfo(mi)
+    val powerSave = try {
+        val pm = context.getSystemService(Context.POWER_SERVICE) as? PowerManager
+        pm?.isPowerSaveMode == true
+    } catch (_: Exception) {
+        false
+    }
 
-    val stat = StatFs(Environment.getDataDirectory().path)
-    val availGb = DecimalFormat("0.0").format(stat.availableBytes / (1024.0 * 1024.0 * 1024.0))
-    val totalGb = DecimalFormat("0.0").format(stat.totalBytes / (1024.0 * 1024.0 * 1024.0))
+    var netType = "Bilinmiyor"
+    var validatedInternet = false
+    try {
+        val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
+        val activeNet = cm?.activeNetwork
+        val caps = activeNet?.let { cm.getNetworkCapabilities(it) }
+        netType = when {
+            caps == null -> "Bağlantı Yok"
+            caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) -> "Wi-Fi"
+            caps.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR) -> "Mobil Veri"
+            caps.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET) -> "Ethernet"
+            else -> "Diğer"
+        }
+        validatedInternet = caps?.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) == true
+    } catch (_: Exception) {
+    }
+
+    val locOn = try {
+        val lm = context.getSystemService(Context.LOCATION_SERVICE) as? LocationManager
+        val gps = lm?.isProviderEnabled(LocationManager.GPS_PROVIDER) == true
+        val net = lm?.isProviderEnabled(LocationManager.NETWORK_PROVIDER) == true
+        gps || net
+    } catch (_: Exception) {
+        false
+    }
+
+    var availMb = 0L
+    var totalMb = 0L
+    try {
+        val am = context.getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager
+        val mi = ActivityManager.MemoryInfo()
+        am?.getMemoryInfo(mi)
+        availMb = mi.availMem / (1024 * 1024)
+        totalMb = mi.totalMem / (1024 * 1024)
+    } catch (_: Exception) {
+    }
+
+    var availGb = "0.0"
+    var totalGb = "0.0"
+    try {
+        val stat = StatFs(Environment.getDataDirectory().path)
+        availGb = DecimalFormat("0.0").format(stat.availableBytes / (1024.0 * 1024.0 * 1024.0))
+        totalGb = DecimalFormat("0.0").format(stat.totalBytes / (1024.0 * 1024.0 * 1024.0))
+    } catch (_: Exception) {
+    }
+
+    val abis = try {
+        Build.SUPPORTED_ABIS?.joinToString(", ") ?: "-"
+    } catch (_: Exception) {
+        "-"
+    }
 
     return DeviceMetrics(
         androidVersion = Build.VERSION.RELEASE ?: "Android",
@@ -1132,48 +1194,52 @@ fun collectDeviceMetrics(context: Context): DeviceMetrics {
         resolutionDpi = "${dm.widthPixels}x${dm.heightPixels} (${dm.densityDpi} dpi)",
         refreshRateHz = refreshHz,
         fontScale = "${DecimalFormat("0.0#").format(cfg.fontScale)}x",
-        supportedAbis = Build.SUPPORTED_ABIS.joinToString(", "),
+        supportedAbis = abis,
         networkType = netType,
         hasValidatedInternet = validatedInternet,
         locationEnabled = locOn,
         batteryPercent = batt,
         isCharging = charging,
         isPowerSaveMode = powerSave,
-        availMemMb = mi.availMem / (1024 * 1024),
-        totalMemMb = mi.totalMem / (1024 * 1024),
+        availMemMb = availMb,
+        totalMemMb = totalMb,
         availStorageGb = availGb,
         totalStorageGb = totalGb
     )
 }
 
 suspend fun loadInstalledAppSummaries(context: Context): List<InstalledAppSummary> = withContext(Dispatchers.IO) {
-    val pm = context.packageManager
-    val mainIntent = Intent(Intent.ACTION_MAIN, null).apply { addCategory(Intent.CATEGORY_LAUNCHER) }
-    val resolves = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-        pm.queryIntentActivities(mainIntent, PackageManager.ResolveInfoFlags.of(PackageManager.MATCH_ALL.toLong()))
-    } else {
-        @Suppress("DEPRECATION")
-        pm.queryIntentActivities(mainIntent, PackageManager.MATCH_ALL)
-    }
-
-    resolves.mapNotNull { ri ->
-        val pkg = ri.activityInfo.packageName
-        try {
-            val pi = getPackageInfoCompat(pm, pkg, PackageManager.GET_PERMISSIONS)
-            val appInfo = pi.applicationInfo
-            val size = appInfo?.sourceDir?.let { File(it).takeIf { f -> f.exists() }?.length() } ?: 0L
-            InstalledAppSummary(
-                label = ri.loadLabel(pm).toString(),
-                packageName = pkg,
-                versionName = pi.versionName ?: "-",
-                targetSdk = appInfo?.targetSdkVersion ?: 0,
-                apkSizeBytes = size,
-                permissions = pi.requestedPermissions?.toList() ?: emptyList()
-            )
-        } catch (_: Exception) {
-            null
+    try {
+        val pm = context.packageManager
+        val mainIntent = Intent(Intent.ACTION_MAIN, null).apply { addCategory(Intent.CATEGORY_LAUNCHER) }
+        val resolves = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            pm.queryIntentActivities(mainIntent, PackageManager.ResolveInfoFlags.of(PackageManager.MATCH_ALL.toLong()))
+        } else {
+            @Suppress("DEPRECATION")
+            pm.queryIntentActivities(mainIntent, PackageManager.MATCH_ALL)
         }
-    }.distinctBy { it.packageName }.sortedBy { it.label.lowercase(Locale("tr")) }
+
+        resolves.mapNotNull { ri ->
+            val pkg = ri.activityInfo?.packageName ?: return@mapNotNull null
+            try {
+                val pi = getPackageInfoCompat(pm, pkg, PackageManager.GET_PERMISSIONS)
+                val appInfo = pi.applicationInfo
+                val size = appInfo?.sourceDir?.let { File(it).takeIf { f -> f.exists() }?.length() } ?: 0L
+                InstalledAppSummary(
+                    label = ri.loadLabel(pm).toString(),
+                    packageName = pkg,
+                    versionName = pi.versionName ?: "-",
+                    targetSdk = appInfo?.targetSdkVersion ?: 0,
+                    apkSizeBytes = size,
+                    permissions = pi.requestedPermissions?.toList() ?: emptyList()
+                )
+            } catch (_: Exception) {
+                null
+            }
+        }.distinctBy { it.packageName }.sortedBy { it.label.lowercase(Locale("tr")) }
+    } catch (_: Exception) {
+        emptyList()
+    }
 }
 
 fun getPackageInfoCompat(pm: PackageManager, pkg: String, extraFlags: Int): PackageInfo {
