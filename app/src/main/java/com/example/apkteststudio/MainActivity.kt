@@ -1,17 +1,25 @@
 package com.example.apkteststudio
 
+import android.app.Activity
 import android.app.ActivityManager
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
+import android.content.SharedPreferences
+import android.content.pm.ActivityInfo
 import android.content.pm.PackageInfo
 import android.content.pm.PackageManager
+import android.location.LocationManager
+import android.net.ConnectivityManager
+import android.net.NetworkCapabilities
 import android.net.Uri
 import android.os.BatteryManager
 import android.os.Build
 import android.os.Bundle
 import android.os.Environment
+import android.os.PowerManager
 import android.os.StatFs
 import android.provider.OpenableColumns
 import android.provider.Settings
@@ -23,7 +31,17 @@ import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
@@ -42,11 +60,39 @@ import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.LightMode
 import androidx.compose.material.icons.filled.PhoneAndroid
 import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Share
-import androidx.compose.material3.*
-import androidx.compose.runtime.*
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.NavigationBar
+import androidx.compose.material3.NavigationBarItem
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.TopAppBar
+import androidx.compose.material3.TopAppBarDefaults
+import androidx.compose.material3.darkColorScheme
+import androidx.compose.material3.lightColorScheme
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
@@ -110,14 +156,28 @@ data class IntentTestLog(
     val success: Boolean
 )
 
+data class PermissionAuditResult(
+    val packageName: String,
+    val installed: Boolean,
+    val requestedCount: Int,
+    val grantedCount: Int,
+    val missingPermissions: List<String>
+)
+
 data class DeviceMetrics(
     val androidVersion: String,
     val sdkInt: Int,
     val deviceModel: String,
     val resolutionDpi: String,
     val refreshRateHz: Int,
+    val fontScale: String,
     val supportedAbis: String,
+    val networkType: String,
+    val hasValidatedInternet: Boolean,
+    val locationEnabled: Boolean,
     val batteryPercent: Int,
+    val isCharging: Boolean,
+    val isPowerSaveMode: Boolean,
     val availMemMb: Long,
     val totalMemMb: Long,
     val availStorageGb: String,
@@ -167,6 +227,7 @@ fun ApkTesterStudioApp(
     onToggleTheme: () -> Unit
 ) {
     val context = LocalContext.current
+    val activity = remember(context) { context as? Activity }
     val prefs = remember { context.getSharedPreferences("ApkTestStudioPrefs", Context.MODE_PRIVATE) }
     val coroutineScope = rememberCoroutineScope()
 
@@ -181,6 +242,7 @@ fun ApkTesterStudioApp(
     var selectedTab by remember { mutableIntStateOf(0) }
     var apiKey by remember { mutableStateOf(prefs.getString("gemini_api_key", "") ?: "") }
     var showSettings by remember { mutableStateOf(false) }
+    var landscapeLocked by remember { mutableStateOf(false) }
 
     var apkReport by remember { mutableStateOf<ApkInspectionReport?>(null) }
     var compareApkReport by remember { mutableStateOf<ApkInspectionReport?>(null) }
@@ -190,10 +252,10 @@ fun ApkTesterStudioApp(
     var historyItems by remember { mutableStateOf(loadReportHistory(prefs)) }
 
     var targetPackage by remember { mutableStateOf("com.example.aihublauncher") }
-    var shareTestText by remember { mutableStateOf("Test metni: APK Test Studio v2.2 & AIHubLauncher doğrulaması.") }
+    var shareTestText by remember { mutableStateOf("Test metni: APK Test Studio v2.3 & AIHubLauncher doğrulaması.") }
     var uriTestInput by remember { mutableStateOf("https://github.com") }
     var extraKey by remember { mutableStateOf("test_source") }
-    var extraValue by remember { mutableStateOf("apk_test_studio_v2_2") }
+    var extraValue by remember { mutableStateOf("apk_test_studio_v2_3") }
     var intentLogs by remember { mutableStateOf<List<IntentTestLog>>(emptyList()) }
     var onlyFailedLogs by remember { mutableStateOf(false) }
 
@@ -201,10 +263,13 @@ fun ApkTesterStudioApp(
     var appSearch by remember { mutableStateOf("") }
     var permFilter by remember { mutableStateOf("ALL") }
 
-    val deviceMetrics = remember { collectDeviceMetrics(context) }
+    var deviceMetrics by remember { mutableStateOf(collectDeviceMetrics(context)) }
+    var permAudit by remember { mutableStateOf(auditTargetPackagePermissions(context, "com.example.aihublauncher")) }
 
     LaunchedEffect(Unit) {
         installedApps = loadInstalledAppSummaries(context)
+        deviceMetrics = collectDeviceMetrics(context)
+        permAudit = auditTargetPackagePermissions(context, targetPackage)
     }
 
     val apkPickerLauncher = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
@@ -251,6 +316,15 @@ fun ApkTesterStudioApp(
         context.startActivity(Intent.createChooser(send, title))
     }
 
+    fun openSystemSetting(action: String, label: String) {
+        try {
+            val intent = Intent(action).apply { addFlags(Intent.FLAG_ACTIVITY_NEW_TASK) }
+            context.startActivity(intent)
+        } catch (_: Exception) {
+            Toast.makeText(context, "$label ekranı açılamadı", Toast.LENGTH_SHORT).show()
+        }
+    }
+
     fun runIntentTest(title: String, block: () -> String) {
         try {
             val detail = block()
@@ -280,11 +354,34 @@ fun ApkTesterStudioApp(
             TopAppBar(
                 title = {
                     Column {
-                        Text("🧪 APK Test & Analiz Studio v2.2", color = textPrimary, fontSize = 16.sp, fontWeight = FontWeight.Bold)
-                        Text("Diff • MD5/SHA1/256 • Bileşenler • Extra • Geçmiş", color = textSecondary, fontSize = 11.sp)
+                        Text("🧪 APK Test & Analiz Studio v2.3", color = textPrimary, fontSize = 16.sp, fontWeight = FontWeight.Bold)
+                        Text("Cihaz Tanılama • Ağ/Pil • Ayar Kısayolları", color = textSecondary, fontSize = 11.sp)
                     }
                 },
                 actions = {
+                    TextButton(
+                        onClick = {
+                            val act = activity ?: return@TextButton
+                            landscapeLocked = !landscapeLocked
+                            act.requestedOrientation = if (landscapeLocked) {
+                                ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+                            } else {
+                                ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+                            }
+                            Toast.makeText(
+                                context,
+                                if (landscapeLocked) "Yatay yön kilitlendi" else "Otomatik yön açıldı",
+                                Toast.LENGTH_SHORT
+                            ).show()
+                        },
+                        contentPadding = PaddingValues(horizontal = 6.dp)
+                    ) {
+                        Text(
+                            if (landscapeLocked) "Yatay" else "Dikey",
+                            fontSize = 11.sp,
+                            color = if (landscapeLocked) Color(0xFF16A34A) else textSecondary
+                        )
+                    }
                     IconButton(onClick = onToggleTheme) {
                         Icon(Icons.Default.LightMode, contentDescription = "Tema", tint = Color(0xFFF59E0B))
                     }
@@ -317,7 +414,11 @@ fun ApkTesterStudioApp(
                 )
                 NavigationBarItem(
                     selected = selectedTab == 3,
-                    onClick = { selectedTab = 3 },
+                    onClick = {
+                        deviceMetrics = collectDeviceMetrics(context)
+                        permAudit = auditTargetPackagePermissions(context, targetPackage)
+                        selectedTab = 3
+                    },
                     icon = { Icon(Icons.Default.PhoneAndroid, null) },
                     label = { Text("Cihaz", fontSize = 11.sp) }
                 )
@@ -530,7 +631,10 @@ fun ApkTesterStudioApp(
                                 Text("🔗 Intent, Extra & Deep Link Konsolu", color = textPrimary, fontSize = 14.sp, fontWeight = FontWeight.Bold)
                                 Row(horizontalArrangement = Arrangement.spacedBy(2.dp)) {
                                     TextButton(
-                                        onClick = { targetPackage = "com.example.aihublauncher" },
+                                        onClick = {
+                                            targetPackage = "com.example.aihublauncher"
+                                            permAudit = auditTargetPackagePermissions(context, targetPackage)
+                                        },
                                         contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp)
                                     ) {
                                         Text("AIHub", fontSize = 11.sp, color = Color(0xFF0A84FF))
@@ -561,7 +665,10 @@ fun ApkTesterStudioApp(
                             }
                             OutlinedTextField(
                                 value = targetPackage,
-                                onValueChange = { targetPackage = it },
+                                onValueChange = {
+                                    targetPackage = it
+                                    permAudit = auditTargetPackagePermissions(context, it.trim())
+                                },
                                 label = { Text("Hedef Paket Adı") },
                                 singleLine = true,
                                 modifier = Modifier.fillMaxWidth()
@@ -772,28 +879,112 @@ fun ApkTesterStudioApp(
                     modifier = Modifier.fillMaxSize().verticalScroll(rememberScrollState()),
                     verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
-                    val hubInstalled = installedApps.any { it.packageName == "com.example.aihublauncher" }
                     Surface(
                         color = cardColor,
                         shape = RoundedCornerShape(16.dp),
                         modifier = Modifier.fillMaxWidth().border(1.dp, borderColor, RoundedCornerShape(16.dp))
                     ) {
                         Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                            Text("📱 Canlı Cihaz & Donanım Test Kartı", color = textPrimary, fontSize = 15.sp, fontWeight = FontWeight.Bold)
+                            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                                Text("📱 Canlı Cihaz, Ağ & Pil Tanılama", color = textPrimary, fontSize = 15.sp, fontWeight = FontWeight.Bold)
+                                IconButton(
+                                    onClick = {
+                                        deviceMetrics = collectDeviceMetrics(context)
+                                        permAudit = auditTargetPackagePermissions(context, targetPackage)
+                                        Toast.makeText(context, "Cihaz verileri güncellendi", Toast.LENGTH_SHORT).show()
+                                    }
+                                ) {
+                                    Icon(Icons.Default.Refresh, contentDescription = "Yenile", tint = Color(0xFF0A84FF))
+                                }
+                            }
                             Text("Model: ${deviceMetrics.deviceModel}", color = textPrimary, fontSize = 13.sp)
                             Text("Android: ${deviceMetrics.androidVersion} (API ${deviceMetrics.sdkInt})", color = Color(0xFF0A84FF), fontSize = 13.sp)
                             Text("CPU / ABI: ${deviceMetrics.supportedAbis}", color = textPrimary, fontSize = 13.sp)
-                            Text("Ekran: ${deviceMetrics.resolutionDpi} • ${deviceMetrics.refreshRateHz} Hz", color = textPrimary, fontSize = 13.sp)
-                            Text("Pil Seviyesi: %${deviceMetrics.batteryPercent}", color = Color(0xFF16A34A), fontSize = 13.sp)
-                            Text("Bellek (RAM): ${deviceMetrics.availMemMb} MB boş / ${deviceMetrics.totalMemMb} MB toplam", color = Color(0xFFD97706), fontSize = 13.sp)
-                            Text("Depolama: ${deviceMetrics.availStorageGb} GB boş / ${deviceMetrics.totalStorageGb} GB toplam", color = textPrimary, fontSize = 13.sp)
-                            HorizontalDivider(color = borderColor)
+                            Text("Ekran: ${deviceMetrics.resolutionDpi} • ${deviceMetrics.refreshRateHz} Hz • Yazı: ${deviceMetrics.fontScale}", color = textPrimary, fontSize = 12.sp)
                             Text(
-                                text = if (hubInstalled) "AIHubLauncher Durumu: Yüklü (com.example.aihublauncher)" else "AIHubLauncher Durumu: Yüklü değil veya listelenmedi",
-                                color = if (hubInstalled) Color(0xFF16A34A) else textSecondary,
+                                "Ağ: ${deviceMetrics.networkType} (${if (deviceMetrics.hasValidatedInternet) "İnternet Aktif" else "İnternet Doğrulanmadı"}) • Konum: ${if (deviceMetrics.locationEnabled) "Açık" else "Kapalı"}",
+                                color = if (deviceMetrics.hasValidatedInternet) Color(0xFF16A34A) else Color(0xFFD97706),
                                 fontSize = 12.sp,
-                                fontWeight = FontWeight.SemiBold
+                                fontWeight = FontWeight.Medium
                             )
+                            Text(
+                                "Pil: %${deviceMetrics.batteryPercent} • ${if (deviceMetrics.isCharging) "Şarj Oluyor" else "Pilde"} • Tasarruf: ${if (deviceMetrics.isPowerSaveMode) "Açık" else "Kapalı"}",
+                                color = Color(0xFF16A34A),
+                                fontSize = 12.sp
+                            )
+                            Text("RAM: ${deviceMetrics.availMemMb} MB boş / ${deviceMetrics.totalMemMb} MB toplam", color = Color(0xFFD97706), fontSize = 13.sp)
+                            Text("Depolama: ${deviceMetrics.availStorageGb} GB boş / ${deviceMetrics.totalStorageGb} GB toplam", color = textPrimary, fontSize = 13.sp)
+                        }
+                    }
+
+                    Surface(
+                        color = cardColor,
+                        shape = RoundedCornerShape(16.dp),
+                        modifier = Modifier.fillMaxWidth().border(1.dp, borderColor, RoundedCornerShape(16.dp))
+                    ) {
+                        Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Text("🛡️ Hedef Paket İzin Durumu (${permAudit.packageName})", color = textPrimary, fontSize = 14.sp, fontWeight = FontWeight.Bold)
+                            if (!permAudit.installed) {
+                                Text("Paket cihazda yüklü değil.", color = textSecondary, fontSize = 12.sp)
+                            } else {
+                                Text(
+                                    "İstenen: ${permAudit.requestedCount} • Verilmiş: ${permAudit.grantedCount}",
+                                    color = Color(0xFF0A84FF),
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.SemiBold
+                                )
+                                val missingPreview = if (permAudit.missingPermissions.isEmpty()) {
+                                    "Eksik izin yok"
+                                } else {
+                                    permAudit.missingPermissions.joinToString(", ") { it.substringAfterLast('.') }
+                                }
+                                Text("Henüz Verilmemiş / Özel İzinler: $missingPreview", color = textSecondary, fontSize = 11.sp)
+                            }
+                        }
+                    }
+
+                    Surface(
+                        color = cardColor,
+                        shape = RoundedCornerShape(16.dp),
+                        modifier = Modifier.fillMaxWidth().border(1.dp, borderColor, RoundedCornerShape(16.dp))
+                    ) {
+                        Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Text("⚙️ Hızlı Sistem Ayarları Kısayolları", color = textPrimary, fontSize = 14.sp, fontWeight = FontWeight.Bold)
+                            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                OutlinedButton(
+                                    onClick = { openSystemSetting(Settings.ACTION_APPLICATION_DEVELOPMENT_SETTINGS, "Geliştirici Seçenekleri") },
+                                    modifier = Modifier.weight(1f)
+                                ) {
+                                    Text("Geliştirici", fontSize = 11.sp)
+                                }
+                                OutlinedButton(
+                                    onClick = {
+                                        val s = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                                            Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES
+                                        } else {
+                                            Settings.ACTION_SECURITY_SETTINGS
+                                        }
+                                        openSystemSetting(s, "Bilinmeyen Kaynaklar")
+                                    },
+                                    modifier = Modifier.weight(1f)
+                                ) {
+                                    Text("APK Kurulum", fontSize = 11.sp)
+                                }
+                            }
+                            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                OutlinedButton(
+                                    onClick = { openSystemSetting(Settings.ACTION_HOME_SETTINGS, "Ana Ekran Ayarları") },
+                                    modifier = Modifier.weight(1f)
+                                ) {
+                                    Text("Ana Ekran", fontSize = 11.sp)
+                                }
+                                OutlinedButton(
+                                    onClick = { openSystemSetting(Settings.ACTION_WIFI_SETTINGS, "Wi-Fi Ayarları") },
+                                    modifier = Modifier.weight(1f)
+                                ) {
+                                    Text("Wi-Fi / Ağ", fontSize = 11.sp)
+                                }
+                            }
                         }
                     }
                 }
@@ -806,7 +997,7 @@ fun ApkTesterStudioApp(
         AlertDialog(
             onDismissRequest = { showSettings = false },
             containerColor = cardColor,
-            title = { Text("⚙️ Gemini API Ayarı (v2.2)", color = textPrimary) },
+            title = { Text("⚙️ Gemini API Ayarı (v2.3)", color = textPrimary) },
             text = {
                 OutlinedTextField(
                     value = tempKey,
@@ -834,7 +1025,37 @@ fun ApkTesterStudioApp(
     }
 }
 
-fun loadReportHistory(prefs: android.content.SharedPreferences): List<String> {
+fun auditTargetPackagePermissions(context: Context, packageName: String): PermissionAuditResult {
+    if (packageName.isBlank()) {
+        return PermissionAuditResult("-", installed = false, requestedCount = 0, grantedCount = 0, missingPermissions = emptyList())
+    }
+    return try {
+        val pm = context.packageManager
+        val pi = getPackageInfoCompat(pm, packageName, PackageManager.GET_PERMISSIONS)
+        val requested = pi.requestedPermissions?.toList() ?: emptyList()
+        val granted = requested.filter { perm ->
+            pm.checkPermission(perm, packageName) == PackageManager.PERMISSION_GRANTED
+        }
+        val missing = requested.filterNot { granted.contains(it) }
+        PermissionAuditResult(
+            packageName = packageName,
+            installed = true,
+            requestedCount = requested.size,
+            grantedCount = granted.size,
+            missingPermissions = missing
+        )
+    } catch (_: Exception) {
+        PermissionAuditResult(
+            packageName = packageName,
+            installed = false,
+            requestedCount = 0,
+            grantedCount = 0,
+            missingPermissions = emptyList()
+        )
+    }
+}
+
+fun loadReportHistory(prefs: SharedPreferences): List<String> {
     val raw = prefs.getString("apk_history_json", "[]") ?: "[]"
     return try {
         val arr = JSONArray(raw)
@@ -844,7 +1065,7 @@ fun loadReportHistory(prefs: android.content.SharedPreferences): List<String> {
     }
 }
 
-fun saveReportHistory(prefs: android.content.SharedPreferences, items: List<String>) {
+fun saveReportHistory(prefs: SharedPreferences, items: List<String>) {
     val arr = JSONArray()
     items.forEach { arr.put(it) }
     prefs.edit().putString("apk_history_json", arr.toString()).apply()
@@ -862,12 +1083,40 @@ fun formatBytes(bytes: Long): String {
 }
 
 fun collectDeviceMetrics(context: Context): DeviceMetrics {
+    val cfg = context.resources.configuration
     val dm = context.resources.displayMetrics
     val wm = context.getSystemService(Context.WINDOW_SERVICE) as WindowManager
     @Suppress("DEPRECATION")
     val refreshHz = wm.defaultDisplay?.refreshRate?.toInt() ?: 60
+
     val bm = context.getSystemService(Context.BATTERY_SERVICE) as BatteryManager
     val batt = bm.getIntProperty(BatteryManager.BATTERY_PROPERTY_CAPACITY).coerceIn(0, 100)
+    val battIntent = context.registerReceiver(null, IntentFilter(Intent.ACTION_BATTERY_CHANGED))
+    val status = battIntent?.getIntExtra(BatteryManager.EXTRA_STATUS, -1) ?: -1
+    val charging = status == BatteryManager.BATTERY_STATUS_CHARGING || status == BatteryManager.BATTERY_STATUS_FULL
+
+    val pm = context.getSystemService(Context.POWER_SERVICE) as PowerManager
+    val powerSave = pm.isPowerSaveMode
+
+    val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
+    val activeNet = cm.activeNetwork
+    val caps = activeNet?.let { cm.getNetworkCapabilities(it) }
+    val netType = when {
+        caps == null -> "Bağlantı Yok"
+        caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) -> "Wi-Fi"
+        caps.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR) -> "Mobil Veri"
+        caps.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET) -> "Ethernet"
+        else -> "Diğer"
+    }
+    val validatedInternet = caps?.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) == true
+
+    val lm = context.getSystemService(Context.LOCATION_SERVICE) as LocationManager
+    val locOn = try {
+        lm.isProviderEnabled(LocationManager.GPS_PROVIDER) || lm.isProviderEnabled(LocationManager.NETWORK_PROVIDER)
+    } catch (_: Exception) {
+        false
+    }
+
     val am = context.getSystemService(Context.ACTIVITY_SERVICE) as ActivityManager
     val mi = ActivityManager.MemoryInfo()
     am.getMemoryInfo(mi)
@@ -882,8 +1131,14 @@ fun collectDeviceMetrics(context: Context): DeviceMetrics {
         deviceModel = "${Build.MANUFACTURER} ${Build.MODEL}",
         resolutionDpi = "${dm.widthPixels}x${dm.heightPixels} (${dm.densityDpi} dpi)",
         refreshRateHz = refreshHz,
+        fontScale = "${DecimalFormat("0.0#").format(cfg.fontScale)}x",
         supportedAbis = Build.SUPPORTED_ABIS.joinToString(", "),
+        networkType = netType,
+        hasValidatedInternet = validatedInternet,
+        locationEnabled = locOn,
         batteryPercent = batt,
+        isCharging = charging,
+        isPowerSaveMode = powerSave,
         availMemMb = mi.availMem / (1024 * 1024),
         totalMemMb = mi.totalMem / (1024 * 1024),
         availStorageGb = availGb,
