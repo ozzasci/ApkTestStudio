@@ -38,10 +38,13 @@ import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Description
 import androidx.compose.material.icons.filled.Error
+import androidx.compose.material.icons.filled.History
+import androidx.compose.material.icons.filled.LightMode
 import androidx.compose.material.icons.filled.PhoneAndroid
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material.icons.filled.Share
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -64,6 +67,8 @@ import java.net.HttpURLConnection
 import java.net.URL
 import java.security.MessageDigest
 import java.text.DecimalFormat
+import java.text.SimpleDateFormat
+import java.util.Date
 import java.util.Locale
 import java.util.zip.ZipFile
 
@@ -77,10 +82,16 @@ data class ApkInspectionReport(
     val minSdk: Int,
     val targetSdk: Int,
     val permissions: List<String>,
+    val md5Cert: String,
+    val sha1Cert: String,
     val sha256Cert: String,
     val zipEntryCount: Int,
     val dexCount: Int,
     val nativeLibCount: Int,
+    val activityCount: Int,
+    val serviceCount: Int,
+    val receiverCount: Int,
+    val providerCount: Int,
     val localApkFile: File?
 )
 
@@ -117,15 +128,33 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         setContent {
-            MaterialTheme(
-                colorScheme = darkColorScheme(
+            val prefs = remember { getSharedPreferences("ApkTestStudioPrefs", Context.MODE_PRIVATE) }
+            var isLightTheme by remember { mutableStateOf(prefs.getBoolean("light_theme", false)) }
+
+            val scheme = if (isLightTheme) {
+                lightColorScheme(
+                    primary = Color(0xFF0A84FF),
+                    secondary = Color(0xFF16A34A),
+                    background = Color(0xFFF1F5F9),
+                    surface = Color(0xFFFFFFFF)
+                )
+            } else {
+                darkColorScheme(
                     primary = Color(0xFF0A84FF),
                     secondary = Color(0xFF30D158),
                     background = Color(0xFF0B0D12),
                     surface = Color(0xFF151922)
                 )
-            ) {
-                ApkTesterStudioApp()
+            }
+
+            MaterialTheme(colorScheme = scheme) {
+                ApkTesterStudioApp(
+                    isLightTheme = isLightTheme,
+                    onToggleTheme = {
+                        isLightTheme = !isLightTheme
+                        prefs.edit().putBoolean("light_theme", isLightTheme).apply()
+                    }
+                )
             }
         }
     }
@@ -133,10 +162,21 @@ class MainActivity : ComponentActivity() {
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun ApkTesterStudioApp() {
+fun ApkTesterStudioApp(
+    isLightTheme: Boolean,
+    onToggleTheme: () -> Unit
+) {
     val context = LocalContext.current
     val prefs = remember { context.getSharedPreferences("ApkTestStudioPrefs", Context.MODE_PRIVATE) }
     val coroutineScope = rememberCoroutineScope()
+
+    val bgColor = if (isLightTheme) Color(0xFFF1F5F9) else Color(0xFF0B0D12)
+    val barColor = if (isLightTheme) Color(0xFFFFFFFF) else Color(0xFF121620)
+    val cardColor = if (isLightTheme) Color(0xFFFFFFFF) else Color(0xFF151922)
+    val altCardColor = if (isLightTheme) Color(0xFFE0F2FE) else Color(0xFF172033)
+    val borderColor = if (isLightTheme) Color(0xFFCBD5E1) else Color(0xFF252B3B)
+    val textPrimary = if (isLightTheme) Color(0xFF0F172A) else Color.White
+    val textSecondary = if (isLightTheme) Color(0xFF475569) else Color(0xFF9EA6B8)
 
     var selectedTab by remember { mutableIntStateOf(0) }
     var apiKey by remember { mutableStateOf(prefs.getString("gemini_api_key", "") ?: "") }
@@ -147,10 +187,13 @@ fun ApkTesterStudioApp() {
     var isAnalyzingApk by remember { mutableStateOf(false) }
     var geminiSecurityReport by remember { mutableStateOf<String?>(null) }
     var isAuditingSecurity by remember { mutableStateOf(false) }
+    var historyItems by remember { mutableStateOf(loadReportHistory(prefs)) }
 
     var targetPackage by remember { mutableStateOf("com.example.aihublauncher") }
-    var shareTestText by remember { mutableStateOf("Test metni: APK Test Studio v2.1 & AIHubLauncher doğrulaması.") }
+    var shareTestText by remember { mutableStateOf("Test metni: APK Test Studio v2.2 & AIHubLauncher doğrulaması.") }
     var uriTestInput by remember { mutableStateOf("https://github.com") }
+    var extraKey by remember { mutableStateOf("test_source") }
+    var extraValue by remember { mutableStateOf("apk_test_studio_v2_2") }
     var intentLogs by remember { mutableStateOf<List<IntentTestLog>>(emptyList()) }
     var onlyFailedLogs by remember { mutableStateOf(false) }
 
@@ -169,7 +212,15 @@ fun ApkTesterStudioApp() {
             isAnalyzingApk = true
             geminiSecurityReport = null
             coroutineScope.launch {
-                apkReport = inspectApkUri(context, uri, "inspected_primary.apk")
+                val rep = inspectApkUri(context, uri, "inspected_primary.apk")
+                apkReport = rep
+                if (rep != null) {
+                    val stamp = SimpleDateFormat("dd.MM HH:mm", Locale("tr")).format(Date())
+                    val entry = "$stamp • ${rep.appLabel} (${rep.packageName}) v${rep.versionName} (${rep.versionCode}) • ${rep.permissions.size} izin"
+                    val updated = (listOf(entry) + historyItems.filterNot { it.contains(rep.packageName) && it.contains("v${rep.versionName}") }).take(8)
+                    historyItems = updated
+                    saveReportHistory(prefs, updated)
+                }
                 isAnalyzingApk = false
             }
         }
@@ -189,6 +240,15 @@ fun ApkTesterStudioApp() {
         val cb = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
         cb.setPrimaryClip(ClipData.newPlainText("APK Test Studio", txt))
         Toast.makeText(context, "Panoya kopyalandı", Toast.LENGTH_SHORT).show()
+    }
+
+    fun shareText(title: String, txt: String) {
+        val send = Intent(Intent.ACTION_SEND).apply {
+            type = "text/plain"
+            putExtra(Intent.EXTRA_SUBJECT, title)
+            putExtra(Intent.EXTRA_TEXT, txt)
+        }
+        context.startActivity(Intent.createChooser(send, title))
     }
 
     fun runIntentTest(title: String, block: () -> String) {
@@ -215,25 +275,28 @@ fun ApkTesterStudioApp() {
     }
 
     Scaffold(
-        containerColor = Color(0xFF0B0D12),
+        containerColor = bgColor,
         topBar = {
             TopAppBar(
                 title = {
                     Column {
-                        Text("🧪 APK Test & Analiz Studio v2.1", color = Color.White, fontSize = 16.sp, fontWeight = FontWeight.Bold)
-                        Text("APK Diff • ZIP • Intent • İzin Filtresi • Cihaz", color = Color(0xFF8E8E93), fontSize = 11.sp)
+                        Text("🧪 APK Test & Analiz Studio v2.2", color = textPrimary, fontSize = 16.sp, fontWeight = FontWeight.Bold)
+                        Text("Diff • MD5/SHA1/256 • Bileşenler • Extra • Geçmiş", color = textSecondary, fontSize = 11.sp)
                     }
                 },
                 actions = {
+                    IconButton(onClick = onToggleTheme) {
+                        Icon(Icons.Default.LightMode, contentDescription = "Tema", tint = Color(0xFFF59E0B))
+                    }
                     IconButton(onClick = { showSettings = true }) {
                         Icon(Icons.Default.Settings, contentDescription = "Ayarlar", tint = Color(0xFF0A84FF))
                     }
                 },
-                colors = TopAppBarDefaults.topAppBarColors(containerColor = Color(0xFF121620))
+                colors = TopAppBarDefaults.topAppBarColors(containerColor = barColor)
             )
         },
         bottomBar = {
-            NavigationBar(containerColor = Color(0xFF121620)) {
+            NavigationBar(containerColor = barColor) {
                 NavigationBarItem(
                     selected = selectedTab == 0,
                     onClick = { selectedTab = 0 },
@@ -273,13 +336,13 @@ fun ApkTesterStudioApp() {
                     verticalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
                     Surface(
-                        color = Color(0xFF151922),
+                        color = cardColor,
                         shape = RoundedCornerShape(16.dp),
-                        modifier = Modifier.fillMaxWidth().border(1.dp, Color(0xFF252B3B), RoundedCornerShape(16.dp))
+                        modifier = Modifier.fillMaxWidth().border(1.dp, borderColor, RoundedCornerShape(16.dp))
                     ) {
                         Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                            Text("📦 APK Dosya Analizörü & Sürüm Karşılaştırma", color = Color.White, fontSize = 15.sp, fontWeight = FontWeight.Bold)
-                            Text("Ana APK dosyasını inceleyin; dilerseniz 2. bir APK seçerek izin/sürüm/imza farkını (Diff) görün.", color = Color(0xFF9EA6B8), fontSize = 12.sp)
+                            Text("📦 APK Dosya Analizörü & Sürüm Karşılaştırma", color = textPrimary, fontSize = 15.sp, fontWeight = FontWeight.Bold)
+                            Text("Ana APK dosyasını inceleyin; sertifika parmak izlerini (MD5/SHA-1/SHA-256) ve manifest bileşenlerini görün.", color = textSecondary, fontSize = 12.sp)
                             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                 Button(
                                     onClick = { apkPickerLauncher.launch("application/vnd.android.package-archive") },
@@ -305,23 +368,29 @@ fun ApkTesterStudioApp() {
                     }
 
                     apkReport?.let { rep ->
-                        val summaryText = "Uygulama: ${rep.appLabel}\nPaket: ${rep.packageName}\nSürüm: ${rep.versionName} (${rep.versionCode})\nSDK: min ${rep.minSdk} / target ${rep.targetSdk}\nZIP: ${rep.zipEntryCount} dosya, ${rep.dexCount} DEX, ${rep.nativeLibCount} native lib\nSHA-256: ${rep.sha256Cert}\nİzinler: ${rep.permissions.joinToString(", ")}"
+                        val summaryText = "Uygulama: ${rep.appLabel}\nPaket: ${rep.packageName}\nSürüm: ${rep.versionName} (${rep.versionCode})\nSDK: min ${rep.minSdk} / target ${rep.targetSdk}\nBileşenler: ${rep.activityCount} Activity, ${rep.serviceCount} Service, ${rep.receiverCount} Receiver, ${rep.providerCount} Provider\nZIP: ${rep.zipEntryCount} dosya, ${rep.dexCount} DEX, ${rep.nativeLibCount} native lib\nMD5: ${rep.md5Cert}\nSHA-1: ${rep.sha1Cert}\nSHA-256: ${rep.sha256Cert}\nİzinler: ${rep.permissions.joinToString(", ")}"
                         Surface(
-                            color = Color(0xFF151922),
+                            color = cardColor,
                             shape = RoundedCornerShape(16.dp),
-                            modifier = Modifier.fillMaxWidth().border(1.dp, Color(0xFF252B3B), RoundedCornerShape(16.dp))
+                            modifier = Modifier.fillMaxWidth().border(1.dp, borderColor, RoundedCornerShape(16.dp))
                         ) {
                             Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                                    Text("📋 ${rep.appLabel} (${rep.fileName})", color = Color.White, fontSize = 15.sp, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
-                                    Icon(Icons.Default.ContentCopy, "Raporu Kopyala", tint = Color(0xFF38BDF8), modifier = Modifier.size(20.dp).clickable { copyText(summaryText) })
+                                    Text("📋 ${rep.appLabel} (${rep.fileName})", color = textPrimary, fontSize = 15.sp, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
+                                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                                        Icon(Icons.Default.Share, "Paylaş", tint = Color(0xFF0A84FF), modifier = Modifier.size(20.dp).clickable { shareText("APK Raporu: ${rep.appLabel}", summaryText) })
+                                        Icon(Icons.Default.ContentCopy, "Raporu Kopyala", tint = Color(0xFF38BDF8), modifier = Modifier.size(20.dp).clickable { copyText(summaryText) })
+                                    }
                                 }
-                                Text("Paket: ${rep.packageName}", color = Color(0xFF38BDF8), fontSize = 12.sp)
-                                Text("Sürüm: ${rep.versionName} (${rep.versionCode}) • Boyut: ${formatBytes(rep.sizeBytes)}", color = Color(0xFFCBD5E1), fontSize = 12.sp)
-                                Text("SDK: minSdk ${rep.minSdk} / targetSdk ${rep.targetSdk}", color = Color(0xFFCBD5E1), fontSize = 12.sp)
-                                Text("ZIP İçeriği: ${rep.zipEntryCount} dosya • ${rep.dexCount} DEX • ${rep.nativeLibCount} Native (.so)", color = Color(0xFF30D158), fontSize = 12.sp)
-                                Text("SHA-256: ${rep.sha256Cert}", color = Color(0xFF94A3B8), fontSize = 11.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
-                                Text("İzin Sayısı: ${rep.permissions.size}", color = Color(0xFFFBBF24), fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                                Text("Paket: ${rep.packageName}", color = Color(0xFF0A84FF), fontSize = 12.sp, fontWeight = FontWeight.Medium)
+                                Text("Sürüm: ${rep.versionName} (${rep.versionCode}) • Boyut: ${formatBytes(rep.sizeBytes)}", color = textPrimary, fontSize = 12.sp)
+                                Text("SDK: minSdk ${rep.minSdk} / targetSdk ${rep.targetSdk}", color = textPrimary, fontSize = 12.sp)
+                                Text("Bileşenler: ${rep.activityCount} Activity • ${rep.serviceCount} Service • ${rep.receiverCount} Receiver • ${rep.providerCount} Provider", color = textSecondary, fontSize = 11.sp)
+                                Text("ZIP İçeriği: ${rep.zipEntryCount} dosya • ${rep.dexCount} DEX • ${rep.nativeLibCount} Native (.so)", color = Color(0xFF16A34A), fontSize = 12.sp)
+                                Text("MD5: ${rep.md5Cert}", color = textSecondary, fontSize = 10.sp)
+                                Text("SHA-1: ${rep.sha1Cert}", color = textSecondary, fontSize = 10.sp)
+                                Text("SHA-256: ${rep.sha256Cert}", color = textSecondary, fontSize = 10.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                                Text("İzin Sayısı: ${rep.permissions.size}", color = Color(0xFFD97706), fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
 
                                 Row(modifier = Modifier.fillMaxWidth().padding(top = 6.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                     Button(
@@ -352,10 +421,10 @@ fun ApkTesterStudioApp() {
                                 }
 
                                 if (rep.permissions.isNotEmpty()) {
-                                    HorizontalDivider(color = Color(0xFF252B3B), modifier = Modifier.padding(vertical = 4.dp))
-                                    Text("İstenen İzinler:", color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                                    HorizontalDivider(color = borderColor, modifier = Modifier.padding(vertical = 4.dp))
+                                    Text("İstenen İzinler:", color = textPrimary, fontSize = 12.sp, fontWeight = FontWeight.Bold)
                                     rep.permissions.forEach { perm ->
-                                        Text("• ${perm.substringAfterLast('.')}", color = Color(0xFF9EA6B8), fontSize = 11.sp)
+                                        Text("• ${perm.substringAfterLast('.')}", color = textSecondary, fontSize = 11.sp)
                                     }
                                 }
                             }
@@ -369,28 +438,28 @@ fun ApkTesterStudioApp() {
                             val diffSign = if (diffBytes >= 0) "+${formatBytes(diffBytes)}" else "-${formatBytes(-diffBytes)}"
 
                             Surface(
-                                color = Color(0xFF172033),
+                                color = altCardColor,
                                 shape = RoundedCornerShape(16.dp),
-                                modifier = Modifier.fillMaxWidth().border(1.dp, Color(0xFF38BDF8), RoundedCornerShape(16.dp))
+                                modifier = Modifier.fillMaxWidth().border(1.dp, Color(0xFF0A84FF), RoundedCornerShape(16.dp))
                             ) {
                                 Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                                        Text("⚖️ APK Karşılaştırma (Diff)", color = Color(0xFF38BDF8), fontSize = 14.sp, fontWeight = FontWeight.Bold)
+                                        Text("⚖️ APK Karşılaştırma (Diff)", color = Color(0xFF0A84FF), fontSize = 14.sp, fontWeight = FontWeight.Bold)
                                         TextButton(onClick = { compareApkReport = null }, contentPadding = PaddingValues(0.dp)) {
-                                            Text("Kapat", fontSize = 11.sp, color = Color(0xFF94A3B8))
+                                            Text("Kapat", fontSize = 11.sp, color = textSecondary)
                                         }
                                     }
-                                    Text("1. APK: ${rep.fileName} (v${rep.versionName} / ${rep.versionCode})", color = Color.White, fontSize = 12.sp)
-                                    Text("2. APK: ${cmp.fileName} (v${cmp.versionName} / ${cmp.versionCode})", color = Color.White, fontSize = 12.sp)
-                                    Text("Boyut Farkı: $diffSign (${formatBytes(rep.sizeBytes)} → ${formatBytes(cmp.sizeBytes)})", color = Color(0xFFCBD5E1), fontSize = 12.sp)
+                                    Text("1. APK: ${rep.fileName} (v${rep.versionName} / ${rep.versionCode})", color = textPrimary, fontSize = 12.sp)
+                                    Text("2. APK: ${cmp.fileName} (v${cmp.versionName} / ${cmp.versionCode})", color = textPrimary, fontSize = 12.sp)
+                                    Text("Boyut Farkı: $diffSign (${formatBytes(rep.sizeBytes)} → ${formatBytes(cmp.sizeBytes)})", color = textPrimary, fontSize = 12.sp)
                                     Text(
                                         text = if (sameCert) "İmza (SHA-256): Aynı (Güncelleme uyumlu)" else "İmza (SHA-256): FARKLI (Doğrudan üstüne kurulamaz!)",
-                                        color = if (sameCert) Color(0xFF30D158) else Color(0xFFFF453A),
+                                        color = if (sameCert) Color(0xFF16A34A) else Color(0xFFDC2626),
                                         fontSize = 12.sp,
                                         fontWeight = FontWeight.SemiBold
                                     )
-                                    Text("Eklenen İzinler (${addedPerms.size}): ${if (addedPerms.isEmpty()) "Yok" else addedPerms.joinToString(", ") { it.substringAfterLast('.') }}", color = Color(0xFFFBBF24), fontSize = 11.sp)
-                                    Text("Kaldırılan İzinler (${removedPerms.size}): ${if (removedPerms.isEmpty()) "Yok" else removedPerms.joinToString(", ") { it.substringAfterLast('.') }}", color = Color(0xFF94A3B8), fontSize = 11.sp)
+                                    Text("Eklenen İzinler (${addedPerms.size}): ${if (addedPerms.isEmpty()) "Yok" else addedPerms.joinToString(", ") { it.substringAfterLast('.') }}", color = Color(0xFFD97706), fontSize = 11.sp)
+                                    Text("Kaldırılan İzinler (${removedPerms.size}): ${if (removedPerms.isEmpty()) "Yok" else removedPerms.joinToString(", ") { it.substringAfterLast('.') }}", color = textSecondary, fontSize = 11.sp)
                                 }
                             }
                         }
@@ -402,16 +471,46 @@ fun ApkTesterStudioApp() {
 
                     geminiSecurityReport?.let { audit ->
                         Surface(
-                            color = Color(0xFF172033),
+                            color = altCardColor,
                             shape = RoundedCornerShape(16.dp),
                             modifier = Modifier.fillMaxWidth().border(1.dp, Color(0xFF0A84FF), RoundedCornerShape(16.dp))
                         ) {
                             Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                                    Text("✨ Gemini İzin & Güvenlik Raporu", color = Color(0xFF38BDF8), fontSize = 14.sp, fontWeight = FontWeight.Bold)
-                                    Icon(Icons.Default.ContentCopy, null, tint = Color.White, modifier = Modifier.size(18.dp).clickable { copyText(audit) })
+                                    Text("✨ Gemini İzin & Güvenlik Raporu", color = Color(0xFF0A84FF), fontSize = 14.sp, fontWeight = FontWeight.Bold)
+                                    Icon(Icons.Default.ContentCopy, null, tint = textPrimary, modifier = Modifier.size(18.dp).clickable { copyText(audit) })
                                 }
-                                Text(audit, color = Color.White, fontSize = 12.sp)
+                                Text(audit, color = textPrimary, fontSize = 12.sp)
+                            }
+                        }
+                    }
+
+                    if (historyItems.isNotEmpty()) {
+                        Surface(
+                            color = cardColor,
+                            shape = RoundedCornerShape(16.dp),
+                            modifier = Modifier.fillMaxWidth().border(1.dp, borderColor, RoundedCornerShape(16.dp))
+                        ) {
+                            Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                                    Row(verticalAlignment = Alignment.CenterVertically) {
+                                        Icon(Icons.Default.History, null, tint = Color(0xFF0A84FF), modifier = Modifier.size(18.dp))
+                                        Spacer(Modifier.width(6.dp))
+                                        Text("Son İncelenen APK Geçmişi (${historyItems.size})", color = textPrimary, fontSize = 13.sp, fontWeight = FontWeight.Bold)
+                                    }
+                                    TextButton(
+                                        onClick = {
+                                            historyItems = emptyList()
+                                            saveReportHistory(prefs, emptyList())
+                                        },
+                                        contentPadding = PaddingValues(0.dp)
+                                    ) {
+                                        Text("Temizle", fontSize = 11.sp, color = textSecondary)
+                                    }
+                                }
+                                historyItems.forEach { item ->
+                                    Text("• $item", color = textSecondary, fontSize = 11.sp)
+                                }
                             }
                         }
                     }
@@ -422,19 +521,19 @@ fun ApkTesterStudioApp() {
                     verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     Surface(
-                        color = Color(0xFF151922),
+                        color = cardColor,
                         shape = RoundedCornerShape(16.dp),
-                        modifier = Modifier.fillMaxWidth().border(1.dp, Color(0xFF252B3B), RoundedCornerShape(16.dp))
+                        modifier = Modifier.fillMaxWidth().border(1.dp, borderColor, RoundedCornerShape(16.dp))
                     ) {
-                        Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                                Text("🔗 Intent & Deep Link Konsolu", color = Color.White, fontSize = 14.sp, fontWeight = FontWeight.Bold)
-                                Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                                Text("🔗 Intent, Extra & Deep Link Konsolu", color = textPrimary, fontSize = 14.sp, fontWeight = FontWeight.Bold)
+                                Row(horizontalArrangement = Arrangement.spacedBy(2.dp)) {
                                     TextButton(
                                         onClick = { targetPackage = "com.example.aihublauncher" },
                                         contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp)
                                     ) {
-                                        Text("AIHub", fontSize = 11.sp, color = Color(0xFF38BDF8))
+                                        Text("AIHub", fontSize = 11.sp, color = Color(0xFF0A84FF))
                                     }
                                     TextButton(
                                         onClick = {
@@ -445,7 +544,7 @@ fun ApkTesterStudioApp() {
                                         },
                                         contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp)
                                     ) {
-                                        Text("DIAL", fontSize = 11.sp, color = Color(0xFF30D158))
+                                        Text("DIAL", fontSize = 11.sp, color = Color(0xFF16A34A))
                                     }
                                     TextButton(
                                         onClick = {
@@ -456,7 +555,7 @@ fun ApkTesterStudioApp() {
                                         },
                                         contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp)
                                     ) {
-                                        Text("GEO", fontSize = 11.sp, color = Color(0xFFFBBF24))
+                                        Text("GEO", fontSize = 11.sp, color = Color(0xFFD97706))
                                     }
                                 }
                             }
@@ -467,6 +566,22 @@ fun ApkTesterStudioApp() {
                                 singleLine = true,
                                 modifier = Modifier.fillMaxWidth()
                             )
+                            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                OutlinedTextField(
+                                    value = extraKey,
+                                    onValueChange = { extraKey = it },
+                                    label = { Text("Extra Anahtar") },
+                                    singleLine = true,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                OutlinedTextField(
+                                    value = extraValue,
+                                    onValueChange = { extraValue = it },
+                                    label = { Text("Extra Değer") },
+                                    singleLine = true,
+                                    modifier = Modifier.weight(1f)
+                                )
+                            }
                             OutlinedTextField(
                                 value = shareTestText,
                                 onValueChange = { shareTestText = it },
@@ -487,8 +602,9 @@ fun ApkTesterStudioApp() {
                                         runIntentTest("Paket Başlatma: $targetPackage") {
                                             val launch = context.packageManager.getLaunchIntentForPackage(targetPackage.trim())
                                                 ?: throw IllegalStateException("Paket bulunamadı veya launcher intent yok")
+                                            if (extraKey.isNotBlank()) launch.putExtra(extraKey.trim(), extraValue)
                                             context.startActivity(launch)
-                                            "Başlatıldı: ${targetPackage.trim()}"
+                                            "Başlatıldı: ${targetPackage.trim()} (${extraKey.trim()}=$extraValue)"
                                         }
                                     },
                                     modifier = Modifier.weight(1f)
@@ -501,6 +617,7 @@ fun ApkTesterStudioApp() {
                                             val send = Intent(Intent.ACTION_SEND).apply {
                                                 type = "text/plain"
                                                 putExtra(Intent.EXTRA_TEXT, shareTestText)
+                                                if (extraKey.isNotBlank()) putExtra(extraKey.trim(), extraValue)
                                                 if (targetPackage.isNotBlank()) setPackage(targetPackage.trim())
                                             }
                                             context.startActivity(Intent.createChooser(send, "Test Paylaşımı"))
@@ -515,7 +632,10 @@ fun ApkTesterStudioApp() {
                                     onClick = {
                                         runIntentTest("URI Açma: $uriTestInput") {
                                             val fixed = if (!uriTestInput.contains("://")) "https://$uriTestInput" else uriTestInput
-                                            context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(fixed)))
+                                            val viewIntent = Intent(Intent.ACTION_VIEW, Uri.parse(fixed)).apply {
+                                                if (extraKey.isNotBlank()) putExtra(extraKey.trim(), extraValue)
+                                            }
+                                            context.startActivity(viewIntent)
                                             "Açıldı: $fixed"
                                         }
                                     },
@@ -528,23 +648,27 @@ fun ApkTesterStudioApp() {
                     }
 
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                        Text("Test Logları (${intentLogs.size})", color = Color(0xFF9EA6B8), fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                        Text("Test Logları (${intentLogs.size})", color = textSecondary, fontSize = 12.sp, fontWeight = FontWeight.Bold)
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             TextButton(onClick = { onlyFailedLogs = !onlyFailedLogs }, contentPadding = PaddingValues(horizontal = 6.dp)) {
-                                Text(if (onlyFailedLogs) "Sadece Hatalar" else "Tümü", fontSize = 11.sp, color = Color(0xFF38BDF8))
+                                Text(if (onlyFailedLogs) "Sadece Hatalar" else "Tümü", fontSize = 11.sp, color = Color(0xFF0A84FF))
                             }
                             if (intentLogs.isNotEmpty()) {
+                                val allLogsTxt = intentLogs.joinToString("\n") { "${if (it.success) "[OK]" else "[ERR]"} ${it.title}: ${it.detail}" }
                                 IconButton(
-                                    onClick = {
-                                        val allLogsTxt = intentLogs.joinToString("\n") { "${if (it.success) "[OK]" else "[ERR]"} ${it.title}: ${it.detail}" }
-                                        copyText(allLogsTxt)
-                                    },
+                                    onClick = { shareText("APK Test Studio Intent Logları", allLogsTxt) },
                                     modifier = Modifier.size(28.dp)
                                 ) {
-                                    Icon(Icons.Default.ContentCopy, "Logları Kopyala", tint = Color(0xFF94A3B8), modifier = Modifier.size(16.dp))
+                                    Icon(Icons.Default.Share, "Logları Dışa Aktar", tint = textSecondary, modifier = Modifier.size(16.dp))
+                                }
+                                IconButton(
+                                    onClick = { copyText(allLogsTxt) },
+                                    modifier = Modifier.size(28.dp)
+                                ) {
+                                    Icon(Icons.Default.ContentCopy, "Logları Kopyala", tint = textSecondary, modifier = Modifier.size(16.dp))
                                 }
                                 IconButton(onClick = { intentLogs = emptyList() }, modifier = Modifier.size(28.dp)) {
-                                    Icon(Icons.Default.Delete, "Logları Temizle", tint = Color(0xFF94A3B8), modifier = Modifier.size(16.dp))
+                                    Icon(Icons.Default.Delete, "Logları Temizle", tint = textSecondary, modifier = Modifier.size(16.dp))
                                 }
                             }
                         }
@@ -554,21 +678,21 @@ fun ApkTesterStudioApp() {
                     LazyColumn(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                         items(shownLogs) { log ->
                             Surface(
-                                color = Color(0xFF151922),
+                                color = cardColor,
                                 shape = RoundedCornerShape(12.dp),
-                                modifier = Modifier.fillMaxWidth().border(1.dp, if (log.success) Color(0xFF30D158).copy(alpha = 0.4f) else Color(0xFFFF453A).copy(alpha = 0.5f), RoundedCornerShape(12.dp))
+                                modifier = Modifier.fillMaxWidth().border(1.dp, if (log.success) Color(0xFF16A34A).copy(alpha = 0.45f) else Color(0xFFDC2626).copy(alpha = 0.55f), RoundedCornerShape(12.dp))
                             ) {
                                 Row(Modifier.padding(10.dp), verticalAlignment = Alignment.CenterVertically) {
                                     Icon(
                                         imageVector = if (log.success) Icons.Default.CheckCircle else Icons.Default.Error,
                                         contentDescription = null,
-                                        tint = if (log.success) Color(0xFF30D158) else Color(0xFFFF453A),
+                                        tint = if (log.success) Color(0xFF16A34A) else Color(0xFFDC2626),
                                         modifier = Modifier.size(18.dp)
                                     )
                                     Spacer(Modifier.width(8.dp))
                                     Column(Modifier.weight(1f)) {
-                                        Text(log.title, color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.Bold)
-                                        Text(log.detail, color = Color(0xFF9EA6B8), fontSize = 11.sp)
+                                        Text(log.title, color = textPrimary, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                                        Text(log.detail, color = textSecondary, fontSize = 11.sp)
                                     }
                                 }
                             }
@@ -583,8 +707,8 @@ fun ApkTesterStudioApp() {
                     OutlinedTextField(
                         value = appSearch,
                         onValueChange = { appSearch = it },
-                        placeholder = { Text("Yüklü uygulama veya paket adı ara...", color = Color(0xFF8E8E93), fontSize = 13.sp) },
-                        leadingIcon = { Icon(Icons.Default.Search, null, tint = Color(0xFF8E8E93)) },
+                        placeholder = { Text("Yüklü uygulama veya paket adı ara...", color = textSecondary, fontSize = 13.sp) },
+                        leadingIcon = { Icon(Icons.Default.Search, null, tint = textSecondary) },
                         singleLine = true,
                         modifier = Modifier.fillMaxWidth(),
                         shape = RoundedCornerShape(14.dp)
@@ -615,20 +739,20 @@ fun ApkTesterStudioApp() {
                     LazyColumn(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                         items(filtered, key = { it.packageName }) { app ->
                             Surface(
-                                color = Color(0xFF151922),
+                                color = cardColor,
                                 shape = RoundedCornerShape(12.dp),
-                                modifier = Modifier.fillMaxWidth().border(1.dp, Color(0xFF252B3B), RoundedCornerShape(12.dp))
+                                modifier = Modifier.fillMaxWidth().border(1.dp, borderColor, RoundedCornerShape(12.dp))
                             ) {
                                 Row(Modifier.padding(10.dp), verticalAlignment = Alignment.CenterVertically) {
                                     Column(Modifier.weight(1f)) {
-                                        Text(app.label, color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                        Text(app.packageName, color = Color(0xFF38BDF8), fontSize = 10.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                        Text("v${app.versionName} • targetSdk ${app.targetSdk} • ${formatBytes(app.apkSizeBytes)} • ${app.permissions.size} izin", color = Color(0xFF9EA6B8), fontSize = 10.sp)
+                                        Text(app.label, color = textPrimary, fontSize = 13.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                        Text(app.packageName, color = Color(0xFF0A84FF), fontSize = 10.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                        Text("v${app.versionName} • targetSdk ${app.targetSdk} • ${formatBytes(app.apkSizeBytes)} • ${app.permissions.size} izin", color = textSecondary, fontSize = 10.sp)
                                     }
                                     IconButton(onClick = {
                                         context.packageManager.getLaunchIntentForPackage(app.packageName)?.let { context.startActivity(it) }
                                     }) {
-                                        Icon(Icons.Default.PlayArrow, "Başlat", tint = Color(0xFF30D158))
+                                        Icon(Icons.Default.PlayArrow, "Başlat", tint = Color(0xFF16A34A))
                                     }
                                     IconButton(onClick = {
                                         val detailsIntent = Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS).apply {
@@ -650,23 +774,23 @@ fun ApkTesterStudioApp() {
                 ) {
                     val hubInstalled = installedApps.any { it.packageName == "com.example.aihublauncher" }
                     Surface(
-                        color = Color(0xFF151922),
+                        color = cardColor,
                         shape = RoundedCornerShape(16.dp),
-                        modifier = Modifier.fillMaxWidth().border(1.dp, Color(0xFF252B3B), RoundedCornerShape(16.dp))
+                        modifier = Modifier.fillMaxWidth().border(1.dp, borderColor, RoundedCornerShape(16.dp))
                     ) {
                         Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                            Text("📱 Canlı Cihaz & Donanım Test Kartı", color = Color.White, fontSize = 15.sp, fontWeight = FontWeight.Bold)
-                            Text("Model: ${deviceMetrics.deviceModel}", color = Color(0xFFCBD5E1), fontSize = 13.sp)
-                            Text("Android: ${deviceMetrics.androidVersion} (API ${deviceMetrics.sdkInt})", color = Color(0xFF38BDF8), fontSize = 13.sp)
-                            Text("CPU / ABI: ${deviceMetrics.supportedAbis}", color = Color(0xFFCBD5E1), fontSize = 13.sp)
-                            Text("Ekran: ${deviceMetrics.resolutionDpi} • ${deviceMetrics.refreshRateHz} Hz", color = Color(0xFFCBD5E1), fontSize = 13.sp)
-                            Text("Pil Seviyesi: %${deviceMetrics.batteryPercent}", color = Color(0xFF30D158), fontSize = 13.sp)
-                            Text("Bellek (RAM): ${deviceMetrics.availMemMb} MB boş / ${deviceMetrics.totalMemMb} MB toplam", color = Color(0xFFFBBF24), fontSize = 13.sp)
-                            Text("Depolama: ${deviceMetrics.availStorageGb} GB boş / ${deviceMetrics.totalStorageGb} GB toplam", color = Color(0xFFCBD5E1), fontSize = 13.sp)
-                            HorizontalDivider(color = Color(0xFF252B3B))
+                            Text("📱 Canlı Cihaz & Donanım Test Kartı", color = textPrimary, fontSize = 15.sp, fontWeight = FontWeight.Bold)
+                            Text("Model: ${deviceMetrics.deviceModel}", color = textPrimary, fontSize = 13.sp)
+                            Text("Android: ${deviceMetrics.androidVersion} (API ${deviceMetrics.sdkInt})", color = Color(0xFF0A84FF), fontSize = 13.sp)
+                            Text("CPU / ABI: ${deviceMetrics.supportedAbis}", color = textPrimary, fontSize = 13.sp)
+                            Text("Ekran: ${deviceMetrics.resolutionDpi} • ${deviceMetrics.refreshRateHz} Hz", color = textPrimary, fontSize = 13.sp)
+                            Text("Pil Seviyesi: %${deviceMetrics.batteryPercent}", color = Color(0xFF16A34A), fontSize = 13.sp)
+                            Text("Bellek (RAM): ${deviceMetrics.availMemMb} MB boş / ${deviceMetrics.totalMemMb} MB toplam", color = Color(0xFFD97706), fontSize = 13.sp)
+                            Text("Depolama: ${deviceMetrics.availStorageGb} GB boş / ${deviceMetrics.totalStorageGb} GB toplam", color = textPrimary, fontSize = 13.sp)
+                            HorizontalDivider(color = borderColor)
                             Text(
                                 text = if (hubInstalled) "AIHubLauncher Durumu: Yüklü (com.example.aihublauncher)" else "AIHubLauncher Durumu: Yüklü değil veya listelenmedi",
-                                color = if (hubInstalled) Color(0xFF30D158) else Color(0xFF94A3B8),
+                                color = if (hubInstalled) Color(0xFF16A34A) else textSecondary,
                                 fontSize = 12.sp,
                                 fontWeight = FontWeight.SemiBold
                             )
@@ -681,8 +805,8 @@ fun ApkTesterStudioApp() {
         var tempKey by remember { mutableStateOf(apiKey) }
         AlertDialog(
             onDismissRequest = { showSettings = false },
-            containerColor = Color(0xFF151922),
-            title = { Text("⚙️ Gemini API Ayarı (v2.1)", color = Color.White) },
+            containerColor = cardColor,
+            title = { Text("⚙️ Gemini API Ayarı (v2.2)", color = textPrimary) },
             text = {
                 OutlinedTextField(
                     value = tempKey,
@@ -704,10 +828,31 @@ fun ApkTesterStudioApp() {
                 }
             },
             dismissButton = {
-                TextButton(onClick = { showSettings = false }) { Text("İptal", color = Color(0xFF9EA6B8)) }
+                TextButton(onClick = { showSettings = false }) { Text("İptal", color = textSecondary) }
             }
         )
     }
+}
+
+fun loadReportHistory(prefs: android.content.SharedPreferences): List<String> {
+    val raw = prefs.getString("apk_history_json", "[]") ?: "[]"
+    return try {
+        val arr = JSONArray(raw)
+        List(arr.length()) { idx -> arr.getString(idx) }
+    } catch (_: Exception) {
+        emptyList()
+    }
+}
+
+fun saveReportHistory(prefs: android.content.SharedPreferences, items: List<String>) {
+    val arr = JSONArray()
+    items.forEach { arr.put(it) }
+    prefs.edit().putString("apk_history_json", arr.toString()).apply()
+}
+
+fun digestHex(bytes: ByteArray, algorithm: String): String {
+    val digest = MessageDigest.getInstance(algorithm).digest(bytes)
+    return digest.joinToString(":") { b -> String.format(Locale.US, "%02X", b) }
 }
 
 fun formatBytes(bytes: Long): String {
@@ -818,7 +963,13 @@ suspend fun inspectApkUri(context: Context, uri: Uri, cacheFileName: String): Ap
             @Suppress("DEPRECATION")
             PackageManager.GET_SIGNATURES
         }
-        val combinedFlags = PackageManager.GET_PERMISSIONS or signFlag
+        val combinedFlags = PackageManager.GET_PERMISSIONS or
+            PackageManager.GET_ACTIVITIES or
+            PackageManager.GET_SERVICES or
+            PackageManager.GET_RECEIVERS or
+            PackageManager.GET_PROVIDERS or
+            signFlag
+
         val pi = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             pm.getPackageArchiveInfo(outFile.absolutePath, PackageManager.PackageInfoFlags.of(combinedFlags.toLong()))
         } else {
@@ -842,10 +993,9 @@ suspend fun inspectApkUri(context: Context, uri: Uri, cacheFileName: String): Ap
             @Suppress("DEPRECATION")
             pi.signatures?.firstOrNull()?.toByteArray()
         }
-        val sha256 = certBytes?.let { bytes ->
-            val digest = MessageDigest.getInstance("SHA-256").digest(bytes)
-            digest.joinToString(":") { b -> String.format(Locale.US, "%02X", b) }
-        } ?: "Bilinmiyor"
+        val md5 = certBytes?.let { digestHex(it, "MD5") } ?: "Bilinmiyor"
+        val sha1 = certBytes?.let { digestHex(it, "SHA-1") } ?: "Bilinmiyor"
+        val sha256 = certBytes?.let { digestHex(it, "SHA-256") } ?: "Bilinmiyor"
 
         ApkInspectionReport(
             fileName = fileName,
@@ -857,10 +1007,16 @@ suspend fun inspectApkUri(context: Context, uri: Uri, cacheFileName: String): Ap
             minSdk = minSdkVal,
             targetSdk = targetSdkVal,
             permissions = perms,
+            md5Cert = md5,
+            sha1Cert = sha1,
             sha256Cert = sha256,
             zipEntryCount = zipCount,
             dexCount = dexFiles,
             nativeLibCount = nativeLibs,
+            activityCount = pi.activities?.size ?: 0,
+            serviceCount = pi.services?.size ?: 0,
+            receiverCount = pi.receivers?.size ?: 0,
+            providerCount = pi.providers?.size ?: 0,
             localApkFile = outFile
         )
     } catch (_: Exception) {
@@ -875,6 +1031,7 @@ suspend fun requestGeminiPermissionAudit(apiKey: String, report: ApkInspectionRe
             Şu Android APK analiz raporunu incele ve kısa, net Türkçe güvenlik/uyumluluk raporu yaz:
             - Uygulama: ${report.appLabel} (${report.packageName})
             - minSdk: ${report.minSdk}, targetSdk: ${report.targetSdk}
+            - Bileşenler: ${report.activityCount} Activity, ${report.serviceCount} Service, ${report.receiverCount} Receiver, ${report.providerCount} Provider
             - ZIP: ${report.zipEntryCount} dosya, ${report.dexCount} DEX, ${report.nativeLibCount} native lib
             - İzinler (${report.permissions.size}): $permPreview
             Hassas/yüksek riskli izinleri ve önerileri maddeler halinde özetle.
