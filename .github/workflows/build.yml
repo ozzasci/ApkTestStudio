@@ -29,7 +29,7 @@ jobs:
           chmod +x gradlew
 
       - name: Release APK Olustur
-        run: ./gradlew assembleRelease
+        run: ./gradlew assembleRelease --no-daemon --stacktrace
 
       - name: APK Dosyasini Paketle
         uses: actions/upload-artifact@v4
