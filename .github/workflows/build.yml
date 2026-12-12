@@ -1,0 +1,38 @@
+name: Build Release APK
+
+on:
+  push:
+    branches: [ main, master ]
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Depoyu Indir
+        uses: actions/checkout@v4
+
+      - name: Java 17 Kur
+        uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '17'
+
+      - name: Gradle Kur
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Gradle Wrapper Kontrol
+        run: |
+          if [ ! -f "./gradlew" ]; then
+            gradle wrapper --gradle-version 8.9 --distribution-type bin
+          fi
+          chmod +x gradlew
+
+      - name: Release APK Olustur
+        run: ./gradlew assembleRelease
+
+      - name: APK Dosyasini Paketle
+        uses: actions/upload-artifact@v4
+        with:
+          name: ApkTestStudio-Release
+          path: app/build/outputs/apk/release/*.apk
